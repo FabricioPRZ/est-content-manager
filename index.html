@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EST Content Manager</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 16px; color: #222; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  button { padding: 8px 14px; border: 0; border-radius: 6px; cursor: pointer; background: #111; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #ddd; font-size: 14px; }
+  .muted { color: #666; font-size: 14px; }
+  .box { margin-top: 24px; padding: 16px; border: 1px solid #ddd; border-radius: 8px; }
+  #status { margin-top: 12px; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>EST Content Manager</h1>
+  <div>
+    <span id="account" class="muted"></span>
+    <button id="loginBtn">Login with TikTok</button>
+    <button id="logoutBtn" hidden>Log out</button>
+  </div>
+</header>
+
+<p class="muted">
+  Private tool for the owner of the TikTok account @est_software. Nothing is published
+  unless the owner clicks the "Publish" button.
+</p>
+
+<section id="videosSection" hidden>
+  <h2>My videos</h2>
+  <button id="refreshBtn">Refresh metrics</button>
+  <table>
+    <thead>
+      <tr><th>Title</th><th>Views</th><th>Likes</th><th>Comments</th><th>Shares</th></tr>
+    </thead>
+    <tbody id="videosBody"></tbody>
+  </table>
+</section>
+
+<section class="box" id="publishSection" hidden>
+  <h2>Publish a video</h2>
+  <p class="muted">Choose a video from your computer, write the caption and click "Publish".</p>
+  <input type="file" id="videoFile" accept="video/mp4,video/quicktime"><br><br>
+  <label>Caption:
+    <input id="caption" maxlength="150" size="60">
+  </label><br><br>
+  <label>Privacy:
+    <select id="privacy">
+      <option value="SELF_ONLY">Only me (private)</option>
+      <option value="PUBLIC_TO_EVERYONE">Public</option>
+    </select>
+  </label>
+  <p class="muted">Until TikTok approves the app, only private posting is allowed.</p>
+  <button id="publishBtn">Publish</button>
+</section>
+
+<p id="status"></p>
+
+<script>
+const REDIRECT_URI = location.origin + "/callback.html";
+const CONFIG = {
+  API_BASE: "",
+  CLIENT_KEY: "awf6tptouwsaesmm",
+  REDIRECT_URI,
+  SCOPES: "user.info.basic,video.list,video.publish,video.upload"
+};
+
+const $ = (id) => document.getElementById(id);
+const setStatus = (msg) => { $("status").textContent = msg; };
+const getToken = () => sessionStorage.getItem("tk_session");
+
+function showLoggedIn(displayName) {
+  $("account").textContent = displayName ? `Connected as ${displayName}` : "Connected";
+  $("loginBtn").hidden = true;
+  $("logoutBtn").hidden = false;
+  $("videosSection").hidden = false;
+  $("publishSection").hidden = false;
+}
+
+function showLoggedOut() {
+  $("account").textContent = "";
+  $("loginBtn").hidden = false;
+  $("logoutBtn").hidden = true;
+  $("videosSection").hidden = true;
+  $("publishSection").hidden = true;
+}
+
+$("loginBtn").onclick = () => {
+  const state = crypto.randomUUID();
+  sessionStorage.setItem("tk_state", state);
+  const url = new URL("https://www.tiktok.com/v2/auth/authorize/");
+  url.searchParams.set("client_key", CONFIG.CLIENT_KEY);
+  url.searchParams.set("scope", CONFIG.SCOPES);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("redirect_uri", CONFIG.REDIRECT_URI);
+  url.searchParams.set("state", state);
+  location.href = url.toString();
+};
+
+$("logoutBtn").onclick = () => {
+  sessionStorage.removeItem("tk_session");
+  showLoggedOut();
+  setStatus("Logged out.");
+};
+
+async function api(path, options = {}) {
+  const res = await fetch("/api" + path, {
+    ...options,
+    headers: { ...(options.headers || {}), Authorization: "Bearer " + getToken() }
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  return data;
+}
+
+async function loadMe() {
+  try {
+    const me = await api("/me");
+    showLoggedIn(me.display_name);
+  } catch {
+    sessionStorage.removeItem("tk_session");
+    showLoggedOut();
+  }
+}
+
+async function loadVideos() {
+  setStatus("Loading videos...");
+  try {
+    const { videos } = await api("/videos");
+    $("videosBody").innerHTML = videos.map(v => `
+      <tr>
+        <td>${escapeHtml(v.title || "(no title)")}</td>
+        <td>${v.view_count ?? 0}</td>
+        <td>${v.like_count ?? 0}</td>
+        <td>${v.comment_count ?? 0}</td>
+        <td>${v.share_count ?? 0}</td>
+      </tr>`).join("");
+    setStatus(`${videos.length} videos loaded.`);
+  } catch (e) {
+    setStatus("Could not load videos: " + e.message);
+  }
+}
+
+$("publishBtn").onclick = async () => {
+  const file = $("videoFile").files[0];
+  if (!file) return setStatus("Select a video first.");
+  if (!confirm(`Publish "${file.name}" as ${$("privacy").value}?`)) return;
+
+  const btn = $("publishBtn");
+  btn.disabled = true;
+  setStatus("Starting upload...");
+  try {
+    const init = await api("/publish/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        caption: $("caption").value,
+        privacy_level: $("privacy").value,
+        video_size: file.size,
+      }),
+    });
+    setStatus("Uploading to TikTok... do not close this page.");
+    const put = await fetch(init.upload_url, {
+      method: "PUT",
+      headers: {
+        "Content-Type": file.type || "video/mp4",
+        "Content-Range": `bytes 0-${file.size - 1}/${file.size}`,
+      },
+      body: file,
+    });
+    if (!put.ok) throw new Error("Upload failed with status " + put.status);
+    setStatus("Sent to TikTok. Publish ID: " + init.publish_id);
+  } catch (e) {
+    setStatus("Publish failed: " + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$("refreshBtn").onclick = loadVideos;
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+if (getToken()) {
+  loadMe().then(() => { if (getToken()) loadVideos(); });
+} else {
+  showLoggedOut();
+}
+</script>
+</body>
+</html>

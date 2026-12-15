@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Connecting to TikTok...</title>
+</head>
+<body>
+<p id="msg">Connecting your TikTok account...</p>
+
+<script>
+const msg = document.getElementById("msg");
+
+(async () => {
+  const params = new URLSearchParams(location.search);
+  const code = params.get("code");
+  const state = params.get("state");
+  const error = params.get("error");
+
+  if (error) {
+    msg.textContent = "TikTok authorization was cancelled or failed: " + error;
+    return;
+  }
+  if (!code || state !== sessionStorage.getItem("tk_state")) {
+    msg.textContent = "Invalid login response. Please try again from the main page.";
+    return;
+  }
+  sessionStorage.removeItem("tk_state");
+
+  try {
+    const res = await fetch("/api/auth/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code,
+        redirect_uri: location.origin + "/callback.html"
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.session) throw new Error(data.error || "Exchange failed");
+    sessionStorage.setItem("tk_session", data.session);
+    location.replace("index.html");
+  } catch (e) {
+    msg.textContent = "Could not complete login: " + e.message;
+  }
+})();
+</script>
+</body>
+</html>
